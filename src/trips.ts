@@ -46,16 +46,63 @@ async function validateLinks(ownerId: string, input: { customerId: string; vehic
 
 // The overlap predicate and reservation insertion execute atomically on ONE vehicle.
 // A reservation is never expired automatically. Uncertain write results fail closed.
-async function reserve(ownerId: string, vehicleId: string, tripId: Types.ObjectId, startAt: Date, endAt: Date) {
+
+async function reserve(
+    ownerId: string,
+    vehicleId: string,
+    tripId: Types.ObjectId,
+    startAt: Date,
+    endAt: Date
+) {
   const token = new Types.ObjectId();
+
+  // Historical trips are allowed even if the vehicle is currently inactive.
+  // Current and future trips still require an active vehicle.
+  const isHistorical = endAt.getTime() <= Date.now();
+
   const result = await Vehicle.updateOne({
-    _id: oid(vehicleId), ownerId: oid(ownerId), isActive: true,
-    reservations: { $not: { $elemMatch: { tripId: { $ne: tripId }, startAt: { $lt: endAt }, endAt: { $gt: startAt } } } },
-    $expr: { $lt: [{ $size: '$reservations' }, MAX_RESERVATIONS] },
-  }, { $push: { reservations: { token, tripId, startAt, endAt, createdAt: new Date() } } });
-  if (result.modifiedCount !== 1) conflict('BOOKING_CONFLICT', 'Vehicle is inactive, reserved during this interval, or at reservation capacity. Review bookings and retained reservations.');
+    _id: oid(vehicleId),
+    ownerId: oid(ownerId),
+
+    ...(isHistorical ? {} : { isActive: true }),
+
+    reservations: {
+      $not: {
+        $elemMatch: {
+          tripId: { $ne: tripId },
+          startAt: { $lt: endAt },
+          endAt: { $gt: startAt },
+        },
+      },
+    },
+
+    $expr: {
+      $lt: [{ $size: '$reservations' }, MAX_RESERVATIONS],
+    },
+  }, {
+    $push: {
+      reservations: {
+        token,
+        tripId,
+        startAt,
+        endAt,
+        createdAt: new Date(),
+      },
+    },
+  });
+
+  if (result.modifiedCount !== 1) {
+    conflict(
+        'BOOKING_CONFLICT',
+        'Vehicle is inactive, reserved during this interval, or at reservation capacity. Review bookings and retained reservations.'
+    );
+  }
+
   return token;
 }
+
+
+
 async function release(ownerId: string, vehicleId: Types.ObjectId, token: Types.ObjectId | null | undefined) {
   if (!token) return;
   await Vehicle.updateOne({ _id: vehicleId, ownerId: oid(ownerId) }, { $pull: { reservations: { token } } });
