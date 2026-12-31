@@ -36,6 +36,13 @@ export const pagination = z.object({ page: z.coerce.number().int().min(1).max(10
 export const day = z.iso.date().refine(v => v >= '2000-01-01' && v <= '2100-12-31', 'Reporting date must be in 2000–2100');
 export const period = z.object({ from: day.optional(), to: day.optional() }).refine(v => !v.from || !v.to || v.from <= v.to,
   'from must be on or before to');
+export const expenseQuery = period.safeExtend(pagination.shape).strict();
+export const expenseCreate = z.object({
+  spentOn: day, description: name, amountPaise: amount.min(1),
+  method: z.enum(['cash', 'upi', 'bank_transfer', 'card', 'other']), notes: z.string().trim().max(2000).optional(),
+}).strict();
+export const expensePatch = expenseCreate.partial().extend({ revision: z.number().int().nonnegative() })
+  .refine(v => Object.keys(v).some(k => k !== 'revision'), 'Supply at least one field to change');
 export const tripQuery = pagination.extend({ from: day.optional(), to: day.optional(), customerId: objectId.optional(),
   vehicleId: objectId.optional(), status: tripStatus.optional(), paymentStatus: paymentStatus.optional() }).strict()
   .refine(v => !v.from || !v.to || v.from <= v.to, 'from must be on or before to');

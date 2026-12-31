@@ -3,10 +3,10 @@ import mongoose, { type PipelineStage } from 'mongoose';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { login } from '../src/auth.js';
-import { Customer, Vehicle, Trip } from '../models/index.js';
+import { Customer, Vehicle, Trip, Expense } from '../models/index.js';
 import * as v from '../src/validation.js';
-import { ApiError, missing } from '../src/errors.js';
-import { addPayment, createTrip as saveTrip, financialStages, getTrip as findTrip, oid, patchTrip, tripResponse, voidPayment as voidReceipt } from '../src/trips.js';
+import { ApiError, conflict, missing } from '../src/errors.js';
+import { addPayment, createTrip as saveTrip, financialStages, fingerprint, getTrip as findTrip, oid, patchTrip, tripResponse, voidPayment as voidReceipt } from '../src/trips.js';
 import { dashboard } from '../src/reporting.js';
 import { commitImportRow, importView, previewImport as inspectImport } from '../src/imports.js';
 
@@ -68,6 +68,59 @@ export const updateVehicle: RequestHandler = async (req, res) => {
   const data = await Vehicle.findOneAndUpdate({ _id: v.objectId.parse(req.params.id), ownerId: oid(req.ownerId) },
     { $set: v.vehiclePatch.parse(req.body) }, { returnDocument: 'after', runValidators: true }).lean();
   if (!data) missing(); res.json({ data });
+};
+
+export const createExpense: RequestHandler = async (req, res) => {
+  const key = { ownerId: oid(req.ownerId), idempotencyKey: v.idempotencyKey.parse(req.headers['idempotency-key']) };
+  const input = { notes: '', ...v.expenseCreate.parse(req.body) };
+  const requestFingerprint = fingerprint(input);
+  try {
+    const expense = await Expense.create({ ...key, ...input, requestFingerprint });
+    res.status(201).json({ data: expense.toObject({ useProjection: true }), replayed: false });
+  } catch (error) {
+    if (!(error instanceof mongoose.mongo.MongoServerError && error.code === 11000)) throw error;
+    const existing = await Expense.findOne(key).select('+requestFingerprint').lean();
+    if (!existing) throw error;
+    const { requestFingerprint: original, ...data } = existing;
+    if (original !== requestFingerprint) conflict('IDEMPOTENCY_CONFLICT', 'This key was already used for a different expense. Refresh to check the saved entry.');
+    res.json({ data, replayed: true });
+  }
+};
+
+export const listExpenses: RequestHandler = async (req, res) => {
+  const { from, to, page, pageSize } = v.expenseQuery.parse(req.query);
+  // ISO calendar days sort chronologically without converting them to UTC instants.
+  const filter = { ownerId: oid(req.ownerId), ...(from || to ? {
+    spentOn: { ...(from && { $gte: from }), ...(to && { $lte: to }) },
+  } : {}) };
+  const [result] = await Expense.aggregate([
+    { $match: filter }, { $sort: { spentOn: -1, _id: -1 } },
+    { $facet: {
+      data: [{ $skip: (page - 1) * pageSize }, { $limit: pageSize }, { $project: { idempotencyKey: 0, requestFingerprint: 0 } }],
+      summary: [{ $group: { _id: null, total: { $sum: 1 }, totalAmountPaise: { $sum: '$amountPaise' } } }],
+    } },
+  ]);
+  const { total = 0, totalAmountPaise = 0 } = result.summary[0] ?? {};
+  if (!Number.isSafeInteger(totalAmountPaise)) throw new ApiError(422, 'REPORT_OVERFLOW', 'Select a narrower date range to calculate the expense total.');
+  res.json({ data: result.data, pagination: { page, pageSize, total }, totalAmountPaise });
+};
+
+export const getExpense: RequestHandler = async (req, res) => {
+  const data = await Expense.findOne({ ownerId: oid(req.ownerId), _id: v.objectId.parse(req.params.id) }).lean();
+  if (!data) missing();
+  res.json({ data });
+};
+
+export const updateExpense: RequestHandler = async (req, res) => {
+  const filter = { ownerId: oid(req.ownerId), _id: v.objectId.parse(req.params.id) };
+  const { revision, ...changes } = v.expensePatch.parse(req.body);
+  const data = await Expense.findOneAndUpdate({ ...filter, revision }, { $set: changes, $inc: { revision: 1 } },
+    { returnDocument: 'after', runValidators: true }).lean();
+  if (!data) {
+    if (!await Expense.exists(filter)) missing();
+    conflict('EXPENSE_CHANGED', 'This expense has changed. Reopen it to review the latest version before editing.');
+  }
+  res.json({ data });
 };
 
 export const createTrip: RequestHandler = async (req, res) => { res.status(201).json({ data: await saveTrip(req.ownerId, v.tripCreate.parse(req.body)) }); };

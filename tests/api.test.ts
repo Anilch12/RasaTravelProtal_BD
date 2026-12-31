@@ -60,6 +60,63 @@ test('health, hashed owner login, invalid credentials and authenticated endpoint
   expectStatus(await request(app).post('/api/v1/auth/login').send({ email: f.owner.email, password: 'wrong' }), 401);
 });
 
+test('personal expenses validate input, isolate owners, protect retries and reject stale edits', async () => {
+  const a = await fixture(), b = await fixture(), path = '/api/v1/expenses';
+  const input = { spentOn: '2026-11-05', amountPaise: 25099, description: ' Groceries ', method: 'upi', notes: 'Home' };
+  const create = (changes = {}, auth = a.auth) => request(app).post(path).set('Authorization', auth)
+    .set('Idempotency-Key', 'expense-key-01').send({ ...input, ...changes });
+  expectStatus(await request(app).get(path), 401);
+  expectStatus(await request(app).post(path).set('Authorization', a.auth).send(input), 422);
+  for (const changes of [{ ownerId: b.owner._id }, { spentOn: '2026-02-30' }, { amountPaise: 0 }, { amountPaise: 1.2 },
+    { description: ' ' }, { method: 'invalid' }]) expectStatus(await create(changes), 422);
+  const attempts = await Promise.all([create(), create(), create()]);
+  assert.deepEqual(attempts.map(r => r.status).sort(), [200, 200, 201]);
+  const expense = attempts[0].body.data;
+  for (const r of attempts) {
+    assert.equal(r.body.data._id, expense._id);
+    assert.equal(r.body.data.description, 'Groceries');
+    assert.equal(r.body.data.idempotencyKey, undefined);
+    assert.equal(r.body.data.requestFingerprint, undefined);
+  }
+  expectStatus(await create({ amountPaise: 1 }), 409);
+  assert.equal((await request(app).get(path).set('Authorization', b.auth)).body.totalAmountPaise, 0);
+  expectStatus(await create({}, b.auth), 201);
+  const item = path + '/' + expense._id;
+  const patch = (auth: string, changes: object) => request(app).patch(item).set('Authorization', auth).send({ revision: 0, ...changes });
+  expectStatus(await request(app).get(item).set('Authorization', b.auth), 404);
+  expectStatus(await patch(b.auth, { amountPaise: 1 }), 404);
+  expectStatus(await patch(a.auth, { amountPaise: -1 }), 422);
+  expectStatus(await patch(a.auth, { ownerId: b.owner._id }), 422);
+  expectStatus(await patch(a.auth, { amountPaise: 199 }), 200);
+  expectStatus(await patch(a.auth, { amountPaise: 29 }), 409);
+  const updated = (await request(app).get(item).set('Authorization', a.auth)).body.data;
+  assert.equal(updated.amountPaise, 199);
+  assert.equal(updated.notes, 'Home');
+  assert.equal(updated.revision, 1);
+  assert.equal((await create()).body.data.amountPaise, 199);
+});
+
+test('expense date filters are inclusive and totals cover all matching pages independently of trips', async () => {
+  const f = await fixture(), path = '/api/v1/expenses';
+  const list = (query = {}) => request(app).get(path).set('Authorization', f.auth).query(query);
+  const dashboard = () => request(app).get('/api/v1/dashboard/summary').set('Authorization', f.auth);
+  const before = (await dashboard()).body.data;
+  for (const [spentOn, amountPaise] of [['2026-11-01', 29], ['2026-11-30', 10000], ['2026-12-01', 33]]) {
+    expectStatus(await request(app).post(path).set('Authorization', f.auth).set('Idempotency-Key', String(spentOn))
+      .send({ spentOn, amountPaise, description: 'Lunch', method: 'cash' }), 201);
+  }
+  const range = { from: '2026-11-01', to: '2026-11-30', pageSize: 1 };
+  const first = (await list(range)).body;
+  assert.equal(first.pagination.total, 2);
+  assert.equal(first.totalAmountPaise, 10029);
+  assert.equal(first.data[0].spentOn, range.to);
+  assert.equal(first.data[0].idempotencyKey, undefined);
+  assert.equal((await list({ ...range, page: 2 })).body.data[0].spentOn, range.from);
+  assert.equal((await list({ from: '2026-12-02' })).body.totalAmountPaise, 0);
+  expectStatus(await list({ from: range.to, to: range.from }), 422);
+  assert.deepEqual((await dashboard()).body.data, before);
+});
+
 test('advance plus final calculates collections once; completion and payment status are independent', async () => {
   const f = await fixture(); const created = await f.create(); expectStatus(created, 201); const id = created.body.data._id;
   assert.equal(created.body.data.paymentStatus, 'unpaid');

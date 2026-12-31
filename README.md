@@ -98,6 +98,7 @@ See [Render web services](https://render.com/docs/web-services) for port binding
 | Authentication | `POST /auth/login` |
 | Customers | `POST/GET /customers`, `GET/PATCH /customers/:id` |
 | Vehicles | `POST/GET /vehicles`, `GET/PATCH /vehicles/:id` |
+| Personal expenses | `POST/GET /expenses`, `GET/PATCH /expenses/:id` |
 | Trips | `POST/GET /trips`, `GET/PATCH /trips/:id` |
 | Payments | `POST/GET /trips/:id/payments`, `POST /trips/:id/payments/:paymentId/void` |
 | Reporting | `GET /dashboard/summary` |
@@ -105,6 +106,13 @@ See [Render web services](https://render.com/docs/web-services) for port binding
 | Health | `GET /health` (also available at root `/health`) |
 
 Trip filters: `from`, `to` (calendar dates), `customerId`, `vehicleId`, `status`, `paymentStatus`. Listings support `page` (default 1) and `pageSize` (default 20, maximum 100). Trips sort by `startAt DESC, _id DESC`; customers/vehicles by `createdAt DESC, _id DESC`; payments by `createdAt DESC, _id DESC`. These are deterministic offset pages, not snapshots across concurrent edits. Trip detail contains the ledger and audit history; trip lists omit those arrays.
+
+Personal expenses are private to the signed-in owner and leave trip payments, balances and dashboard totals unchanged.
+
+- Send `spentOn` as an IST calendar date (`YYYY-MM-DD`), a description, a positive integer `amountPaise`, a method (`cash`, `upi`, `bank_transfer`, `card` or `other`) and optional notes.
+- Use a new `Idempotency-Key` header for each expense. Retrying with the same key and original input returns the current entry. A different payload for that key returns 409.
+- Filter by inclusive `from` and `to` dates. Results are ordered by `spentOn` and then `_id`, newest first. The response includes `totalAmountPaise` for all matching entries across pages.
+- Include the current `revision` with edits. If another edit has already been saved, the API returns 409. Retrieve the current entry before making another change.
 
 All request objects use allowlisted fields and reject unknown properties. IDs must be 24 hexadecimal characters. Linked customers and vehicles must belong to the authenticated owner. Registration numbers are uppercased with spaces/hyphens removed and are unique per owner. Customer names are not unique.
 

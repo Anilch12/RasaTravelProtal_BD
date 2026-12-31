@@ -21,6 +21,9 @@ const schemas: Json = {
   Error: object({ error: object({ code: { type: 'string' }, message: { type: 'string' }, requestId: { type: 'string' }, details: array(object({ path: { type: 'string' }, message: { type: 'string' } })) }, ['code', 'message']) }, ['error']),
   CustomerInput: input(v.customerCreate), CustomerPatch: input(v.customerPatch),
   VehicleInput: input(v.vehicleCreate), VehiclePatch: input(v.vehiclePatch),
+  ExpenseInput: input(v.expenseCreate), ExpensePatch: input(v.expensePatch),
+  Expense: object({ ...timestamps, ...input(v.expensePatch).properties },
+    ['_id', 'ownerId', 'spentOn', 'description', 'amountPaise', 'method', 'notes', 'revision']),
   TripInput: { ...input(v.tripCreate), description: 'endAt must be after startAt. Currency is INR; timestamps require offsets. Unknown fields including calculated totals are rejected.' },
   TripPatch: { ...input(v.tripPatch), description: 'changeReason is required. Charge cannot fall below valid collections. Booking changes use atomic reservations. A concurrent modification returns 409.' },
   PaymentInput: input(v.paymentCreate), HistoricalPaymentInput: input(v.paymentFields),
@@ -69,6 +72,16 @@ for (const [path, model] of [['customers', 'Customer'], ['vehicles', 'Vehicle']]
   operation(`/${path}/{id}`, 'get', `Get ${model.toLowerCase()}`, envelope(ref(model)), { parameters: [pathId()] });
   operation(`/${path}/{id}`, 'patch', `Update ${model.toLowerCase()}`, envelope(ref(model)), { input: `${model}Patch`, parameters: [pathId()] });
 }
+const expenseResult = object({ data: ref('Expense'), replayed: { type: 'boolean' } }, ['data', 'replayed']);
+operation('/expenses', 'post', 'Record personal spending', expenseResult, { input: 'ExpenseInput',
+  parameters: [{ name: 'Idempotency-Key', in: 'header', required: true, schema: input(v.idempotencyKey) }],
+  responses: { ...errors, 201: response(expenseResult, 'Created'), 200: response(expenseResult, 'Identical retry returns current record') } });
+operation('/expenses', 'get', 'List personal expenses and total across all matching pages',
+  object({ data: array(ref('Expense')), pagination, totalAmountPaise: money }, ['data', 'pagination', 'totalAmountPaise']),
+  { parameters: [...pages, ...period], description: 'Sorted by spentOn descending, then _id descending.' });
+operation('/expenses/{id}', 'get', 'Get personal expense', envelope(ref('Expense')), { parameters: [pathId()] });
+operation('/expenses/{id}', 'patch', 'Update personal expense', envelope(ref('Expense')), { input: 'ExpensePatch',
+  parameters: [pathId()], description: 'Supply the current revision and at least one editable field. A stale revision returns 409.' });
 operation('/trips', 'post', 'Create trip with protected vehicle booking', envelope(ref('Trip')), { input: 'TripInput', status: 201 });
 operation('/trips', 'get', 'List trips with calculated financial status', list(ref('Trip')), { parameters: [...pages, ...period,
   query('customerId', id), query('vehicleId', id), query('status', { enum: ['booked', 'ongoing', 'completed', 'cancelled'] }), query('paymentStatus', { enum: ['unpaid', 'partial', 'paid'] })],

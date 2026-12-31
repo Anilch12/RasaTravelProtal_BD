@@ -22,6 +22,10 @@ export function createApiRouter() {
   api.get('/vehicles', controller.listVehicles);
   api.get('/vehicles/:id', controller.getVehicle);
   api.patch('/vehicles/:id', controller.updateVehicle);
+  api.post('/expenses', controller.createExpense);
+  api.get('/expenses', controller.listExpenses);
+  api.get('/expenses/:id', controller.getExpense);
+  api.patch('/expenses/:id', controller.updateExpense);
   api.post('/trips', controller.createTrip);
   api.get('/trips', controller.listTrips);
   api.get('/trips/:id', controller.getTrip);

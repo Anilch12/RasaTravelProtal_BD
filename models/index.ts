@@ -31,6 +31,20 @@ VehicleSchema.index({ ownerId: 1, registrationNumber: 1 }, { unique: true });
 VehicleSchema.index({ ownerId: 1, createdAt: -1, _id: -1 });
 export const Vehicle = mongoose.model('Vehicle', VehicleSchema);
 
+const ExpenseSchema = new Schema({
+  ownerId: owner, spentOn: { type: String, required: true },
+  description: { type: String, required: true, maxlength: 150 },
+  amountPaise: { ...money, min: 1 },
+  method: { type: String, required: true, enum: ['cash', 'upi', 'bank_transfer', 'card', 'other'] },
+  notes: { type: String, default: '', maxlength: 2000 },
+  revision: { type: Number, default: 0 },
+  idempotencyKey: { type: String, required: true, immutable: true, select: false },
+  requestFingerprint: { type: String, required: true, immutable: true, select: false },
+}, options);
+ExpenseSchema.index({ ownerId: 1, spentOn: -1, _id: -1 });
+ExpenseSchema.index({ ownerId: 1, idempotencyKey: 1 }, { unique: true });
+export const Expense = mongoose.model('Expense', ExpenseSchema);
+
 const PaymentSchema = new Schema({
   amountPaise: { ...money, min: 1 }, purpose: { type: String, required: true, enum: ['advance', 'installment', 'final'] },
   method: { type: String, required: true, enum: ['cash', 'upi', 'bank_transfer', 'card', 'unknown'] },
@@ -74,7 +88,7 @@ const ImportSchema = new Schema({
 }, options);
 ImportSchema.index({ ownerId: 1, fileHash: 1 }, { unique: true });
 export const ImportBatch = mongoose.model('ImportBatch', ImportSchema);
-export const models = [Owner, Customer, Vehicle, Trip, ImportBatch];
+export const models = [Owner, Customer, Vehicle, Expense, Trip, ImportBatch];
 
 export async function connectDatabase(uri: string) {
   await mongoose.connect(uri, { serverSelectionTimeoutMS: 5000, autoIndex: false, autoCreate: false, writeConcern: { w: 1, j: true } });
